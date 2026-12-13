@@ -672,7 +672,7 @@ private fun PosMenuBrowserPane(
             )
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+                columns = GridCells.Adaptive(minSize = if (columns >= 3) 152.dp else 156.dp),
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

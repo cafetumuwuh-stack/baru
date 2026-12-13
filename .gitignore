@@ -18,4 +18,15 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+*.jks
+*.keystore
+*.apk
+*.aab
+.build-outputs/
+my-upload-key.jks
+release-keystore.jks
+debug.keystore.base64
+*.log
+.aistudio/
+
 
