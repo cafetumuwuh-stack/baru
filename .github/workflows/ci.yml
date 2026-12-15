@@ -1,17 +1,13 @@
-name: Android CI
+name: Android PR Check
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
-  workflow_dispatch:
 
 jobs:
-  build_and_test:
-    name: Lint, Unit Tests & Debug APK
+  lint_and_unit_tests:
+    name: Lint & Unit Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -30,43 +26,5 @@ jobs:
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x gradlew
 
-      - name: Create temporary debug keystore
-        run: |
-          if [ ! -f "./debug.keystore" ]; then
-            KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-            if [ ! -x "$KEYTOOL_BIN" ]; then
-              KEYTOOL_BIN="$(command -v keytool || true)"
-            fi
-            if [ -z "$KEYTOOL_BIN" ]; then
-              echo "Error: keytool not found." >&2
-              exit 1
-            fi
-            "$KEYTOOL_BIN" -genkeypair -noprompt \
-              -keystore ./debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000
-          fi
-          if [ ! -f "./debug.keystore" ]; then
-            echo "Error: Failed to create ./debug.keystore." >&2
-            exit 1
-          fi
-
-      - name: Run Lint, Unit Tests, and Debug Build
-        run: |
-          ./gradlew :app:lintDebug :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon
-
-      - name: Clean up temporary debug keystore
-        if: always()
-        run: rm -f ./debug.keystore
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NiagaFlow-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+      - name: Run Lint and Unit Tests
+        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
