@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.scale
 import com.example.data.ai.AiPersona
 import com.example.data.ai.AttachedDocument
 import com.example.data.ai.ChatMessage
@@ -124,11 +125,9 @@ fun AiChatbotScreen(
                     val maxDim = 960
                     if (decoded.width > maxDim || decoded.height > maxDim) {
                         val ratio = maxDim.toFloat() / maxOf(decoded.width, decoded.height)
-                        Bitmap.createScaledBitmap(
-                            decoded,
+                        decoded.scale(
                             (decoded.width * ratio).toInt().coerceAtLeast(1),
-                            (decoded.height * ratio).toInt().coerceAtLeast(1),
-                            true
+                            (decoded.height * ratio).toInt().coerceAtLeast(1)
                         )
                     } else {
                         decoded

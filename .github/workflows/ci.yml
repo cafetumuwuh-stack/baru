@@ -27,4 +27,4 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Lint and Unit Tests
-        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
+        run: ./gradlew :app:lintDebug :app:testDebugUnitTest --no-daemon
