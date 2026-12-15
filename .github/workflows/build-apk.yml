@@ -1,32 +1,24 @@
-name: Build & Release Debug APK
+name: Build Debug APK & Publish Release
 
 on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: "Tag rilis opsional saat run manual (mis. v1.0.0)"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: write
 
 jobs:
-  build_and_release:
-    name: Build & Release APK
+  build_debug_apk:
+    name: Build & Release Debug APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -61,72 +53,17 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
 
-      - name: Verify google-services.json
-        run: |
-          if [ ! -f "app/google-services.json" ]; then
-            echo "Error: app/google-services.json tidak ditemukan. Pastikan file google-services.json ikut di-commit dan di-push." >&2
-            exit 1
-          fi
-          python3 - <<'PY'
-          import json, sys
-          with open("app/google-services.json", "r", encoding="utf-8") as f:
-              data = json.load(f)
-          has_web_client = any(
-              oauth.get("client_type") == 3
-              for client in data.get("client", [])
-              for oauth in client.get("oauth_client", [])
-          )
-          if not has_web_client:
-              print('Error: app/google-services.json tidak memuat oauth_client dengan "client_type": 3 (Web Client ID). Aktifkan Google Sign-In di Firebase Console lalu unduh ulang google-services.json.', file=sys.stderr)
-              sys.exit(1)
-          print('Verified app/google-services.json contains oauth_client with "client_type": 3.')
-          PY
-
-      - name: Grant execute permission for Gradle wrapper
-        run: chmod +x gradlew
-
-      - name: Decode and verify fixed keystore from GitHub Secrets
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "Error: Semua GitHub Secrets berikut wajib diisi: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD." >&2
-            exit 1
-          fi
-          FIXED_KS="${RUNNER_TEMP}/fixed-keystore.jks"
-          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$FIXED_KS"
-          if [ ! -s "$FIXED_KS" ]; then
-            echo "Error: Gagal mendekode KEYSTORE_BASE64 menjadi file keystore." >&2
-            exit 1
-          fi
-          KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-          if [ ! -x "$KEYTOOL_BIN" ]; then
-            KEYTOOL_BIN="$(command -v keytool || true)"
-          fi
-          if [ -z "$KEYTOOL_BIN" ]; then
-            echo "Error: keytool not found." >&2
-            exit 1
-          fi
-          "$KEYTOOL_BIN" -list -keystore "$FIXED_KS" -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD >/dev/null
-          echo "Fixed keystore and alias verified."
-
-      - name: Create temporary debug keystore for Gradle packaging
+      - name: Create temporary debug keystore
         run: |
           if [ ! -f "./debug.keystore" ]; then
             KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
             if [ ! -x "$KEYTOOL_BIN" ]; then
-              KEYTOOL_BIN="$(command -v keytool || true)"
-            fi
-            if [ -z "$KEYTOOL_BIN" ]; then
-              echo "Error: keytool not found." >&2
+              echo "Error: keytool was not found at $KEYTOOL_BIN." >&2
               exit 1
             fi
             "$KEYTOOL_BIN" -genkeypair -noprompt \
@@ -139,52 +76,55 @@ jobs:
               -keysize 2048 \
               -validity 10000
           fi
-          if [ ! -f "./debug.keystore" ]; then
-            echo "Error: Failed to create temporary ./debug.keystore." >&2
+          if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
+            echo "Error: Temporary ./debug.keystore does not exist or is empty after generation." >&2
             exit 1
           fi
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: gradle :app:assembleDebug --stacktrace --no-daemon
 
-      - name: Sign debug APK with fixed keystore
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Verify APK
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          FIXED_KS="${RUNNER_TEMP}/fixed-keystore.jks"
-          if [ ! -f "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
-            echo "Error: APK debug tidak ditemukan atau kosong di $APK_PATH." >&2
+          if [ ! -e "$APK_PATH" ]; then
+            echo "Error: Expected debug APK not found at $APK_PATH." >&2
+            if [ -d "app/build/outputs/apk" ]; then
+              echo "APK files discovered inside app/build/outputs/apk:" >&2
+              find app/build/outputs/apk -type f -name "*.apk" >&2 || true
+            else
+              echo "Directory app/build/outputs/apk does not exist." >&2
+            fi
             exit 1
           fi
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          APKSIGNER_BIN="$(find "$SDK_DIR/build-tools" -maxdepth 2 -name "apksigner" 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$APKSIGNER_BIN" ] || [ ! -x "$APKSIGNER_BIN" ]; then
-            echo "Error: apksigner tidak ditemukan di Android SDK ($SDK_DIR/build-tools)." >&2
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Error: $APK_PATH exists but is not a regular file." >&2
             exit 1
           fi
-          "$APKSIGNER_BIN" sign \
-            --ks "$FIXED_KS" \
-            --ks-pass "env:KEYSTORE_PASSWORD" \
-            --ks-key-alias "$KEY_ALIAS" \
-            --key-pass "env:KEY_PASSWORD" \
-            "$APK_PATH"
-          "$APKSIGNER_BIN" verify --print-certs "$APK_PATH"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "Error: $APK_PATH is empty." >&2
+            exit 1
+          fi
+          if [[ "$APK_PATH" != *.apk ]]; then
+            echo "Error: $APK_PATH does not have the .apk extension." >&2
+            exit 1
+          fi
+          echo "Verified debug APK: $APK_PATH"
 
-      - name: Clean up temporary keystore files
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/fixed-keystore.jks" ./debug.keystore
+      - name: Upload debug APK artifact
+        id: upload_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
       - name: Prepare APK release asset
         id: prepare_asset
-        env:
-          INPUT_TAG: ${{ inputs.tag_name }}
         run: |
           SOURCE_APK="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$SOURCE_APK" ] || [ ! -s "$SOURCE_APK" ]; then
-            echo "Error: Signed APK $SOURCE_APK is missing or empty." >&2
+            echo "Error: Verified APK missing or empty at $SOURCE_APK." >&2
             exit 1
           fi
           RAW_REPO_NAME="${GITHUB_REPOSITORY##*/}"
@@ -192,36 +132,19 @@ jobs:
           if [ -z "$SAFE_REPO_NAME" ]; then
             SAFE_REPO_NAME="android-app"
           fi
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            RELEASE_TAG="$GITHUB_REF_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
-            RELEASE_TAG="$INPUT_TAG"
-          else
-            RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-          fi
-          SAFE_TAG="$(echo "$RELEASE_TAG" | sed -E 's/[^a-zA-Z0-9._-]+/-/g')"
-          ASSET_FILENAME="${SAFE_REPO_NAME}-${SAFE_TAG}-debug.apk"
-          TEMP_RELEASE_DIR="${RUNNER_TEMP}/debug-release-asset"
+          ASSET_FILENAME="${SAFE_REPO_NAME}-debug-build-${GITHUB_RUN_NUMBER}.apk"
+          TEMP_RELEASE_DIR="${RUNNER_TEMP}/release-apk-asset"
           mkdir -p "$TEMP_RELEASE_DIR"
           ASSET_PATH="${TEMP_RELEASE_DIR}/${ASSET_FILENAME}"
           cp "$SOURCE_APK" "$ASSET_PATH"
-          if [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ]; then
-            echo "Error: Failed to prepare non-empty release asset at $ASSET_PATH." >&2
+          if [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ] || [[ "$ASSET_PATH" != *.apk ]]; then
+            echo "Error: Prepared release asset is invalid or missing at $ASSET_PATH." >&2
             exit 1
           fi
           {
             echo "asset_path=${ASSET_PATH}"
             echo "asset_filename=${ASSET_FILENAME}"
-            echo "release_tag=${RELEASE_TAG}"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Upload debug APK artifact
-        id: upload_artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NiagaFlow-debug-apk
-          path: ${{ steps.prepare_asset.outputs.asset_path }}
-          if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
         id: publish_release
@@ -234,21 +157,23 @@ jobs:
             exit 1
           fi
           ASSET_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
-          RELEASE_TAG="${{ steps.prepare_asset.outputs.release_tag }}"
           if [ -z "$ASSET_PATH" ] || [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ] || [[ "$ASSET_PATH" != *.apk ]]; then
-            echo "Error: Prepared release asset is invalid or missing: $ASSET_PATH" >&2
+            echo "Error: Prepared release asset is missing or not a valid non-empty .apk file: $ASSET_PATH" >&2
             exit 1
           fi
-          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER} (${RELEASE_TAG})"
+          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          RELEASE_TITLE="Debug APK Build #${GITHUB_RUN_NUMBER}"
           NOTES_FILE="${RUNNER_TEMP}/debug-release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          This is an automatically generated debug APK built by GitHub Actions.
-          - **GitHub Actions Run Number:** ${GITHUB_RUN_NUMBER}
-          - **GitHub Actions Run Attempt:** ${GITHUB_RUN_ATTEMPT}
-          - **Source Commit SHA:** ${GITHUB_SHA}
-          - **Target Usage:** Intended for testing only.
-          - **Release Type Notice:** This APK is **not** a Play Store production release.
-          - **Signing Notice:** This APK is signed with the repository's fixed signing keystore for consistent SHA-1/SHA-256 verification.
+          This is an automatically generated debug APK.
+
+          - Built by: GitHub Actions
+          - GitHub Actions run number: ${GITHUB_RUN_NUMBER}
+          - GitHub Actions run attempt: ${GITHUB_RUN_ATTEMPT}
+          - Source commit SHA: ${GITHUB_SHA}
+          - Purpose: Intended for testing only
+          - Release notice: This APK is not a Play Store production release
+          - Signing notice: This APK is signed only with a temporary debug keystore
           EOF
           gh release create "$RELEASE_TAG" "$ASSET_PATH" \
             --target "${GITHUB_SHA}" \
@@ -261,35 +186,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RELEASE_TAG="${{ steps.prepare_asset.outputs.release_tag }}"
+          RELEASE_TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           ASSET_FILENAME="${{ steps.prepare_asset.outputs.asset_filename }}"
           if [ "${{ steps.publish_release.outcome }}" = "success" ]; then
             RELEASE_JSON="$(gh release view "$RELEASE_TAG" --json tagName,name,url)"
             CONFIRMED_TAG="$(echo "$RELEASE_JSON" | jq -r '.tagName')"
             CONFIRMED_TITLE="$(echo "$RELEASE_JSON" | jq -r '.name')"
             RELEASE_URL="$(echo "$RELEASE_JSON" | jq -r '.url')"
+            echo "Release Tag: ${CONFIRMED_TAG}"
+            echo "Release Title: ${CONFIRMED_TITLE}"
+            echo "GitHub Release URL: ${RELEASE_URL}"
+            echo "APK Asset Filename: ${ASSET_FILENAME}"
             {
               echo "### Debug APK Build & GitHub Release Published"
               echo ""
               echo "- **Release Tag:** \`${CONFIRMED_TAG}\`"
               echo "- **Release Title:** ${CONFIRMED_TITLE}"
-              echo "- **APK Asset:** \`${ASSET_FILENAME}\`"
               echo "- **Direct Release Page:** ${RELEASE_URL}"
+              echo "- **APK Asset Filename:** \`${ASSET_FILENAME}\`"
               echo ""
               echo "The APK can be downloaded directly from the **Assets** section on the GitHub Release page above."
-              echo "The standard GitHub Actions artifact (\`NiagaFlow-debug-apk\`) is also available as a backup."
+              echo "The standard GitHub Actions artifact (\`app-debug-apk\`) is also available as a backup."
             } >> "$GITHUB_STEP_SUMMARY"
           elif [ "${{ steps.upload_artifact.outcome }}" = "success" ]; then
-            echo "::warning::GitHub Release publishing failed, but the debug APK build succeeded and the Actions artifact 'NiagaFlow-debug-apk' remains available."
+            echo "::warning::GitHub Release publishing failed, but the debug APK build succeeded and the Actions artifact named 'app-debug-apk' remains available."
             {
               echo "### Debug APK Build Succeeded (GitHub Release Publishing Failed)"
               echo ""
-              echo "> **Warning:** Publishing to GitHub Releases failed, so no release URL was created."
+              echo "> **Warning:** Publishing to GitHub Releases failed, so no release URL is available."
               echo ""
-              echo "- The debug APK build **succeeded**."
-              echo "- The backup GitHub Actions artifact named \`NiagaFlow-debug-apk\` remains available in the **Artifacts** section of this workflow run."
+              echo "- The APK build **succeeded**."
+              echo "- The backup GitHub Actions artifact named \`app-debug-apk\` remains available in the **Artifacts** section of this workflow run."
             } >> "$GITHUB_STEP_SUMMARY"
           else
+            echo "::warning::The debug APK build or artifact upload did not complete successfully."
             {
               echo "### Debug APK Build Failed"
               echo ""
