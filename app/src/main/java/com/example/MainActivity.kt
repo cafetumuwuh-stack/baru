@@ -735,7 +735,9 @@ fun NiagaFlowApp(
                                     isThinking = isAiThinking,
                                     isFirebaseConnected = viewModel.isAiFirebaseConnected,
                                     onSelectPersona = { viewModel.selectAiPersona(it) },
-                                    onSendMessage = { prompt, bmp -> viewModel.sendChatMessage(prompt, bmp) }
+                                    onSendMessage = { prompt, bmp, doc ->
+                                        viewModel.sendChatMessage(prompt, bmp, doc)
+                                    }
                                 )
                             }
                         }

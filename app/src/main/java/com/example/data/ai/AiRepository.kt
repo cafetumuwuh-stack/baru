@@ -53,6 +53,10 @@ data class ChatMessage(
     val isFromUser: Boolean,
     val text: String,
     val attachedImage: Bitmap? = null,
+    val attachedDocName: String? = null,
+    val attachedDocMime: String? = null,
+    val attachedDocFormat: SupportedDocumentFormat? = null,
+    val attachedDocSizeBytes: Long? = null,
     val isError: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 )
@@ -93,6 +97,7 @@ interface AiRepository {
         history: List<ChatMessage>,
         context: StoreAiContext,
         attachedImage: Bitmap? = null,
+        attachedDocument: AttachedDocument? = null,
         onPartialUpdate: (String) -> Unit
     ): Result<String>
 }
@@ -113,7 +118,9 @@ class FirebaseAiRepository : AiRepository {
                 "- Jika peran = PERGUDANGAN: fokus pada bahan baku (ml/g/pcs), estimasi cup dari resep, stok menipis, stok masuk, mutasi stok, PO pengadaan/pengiriman, stock opname, dan resep BOM (hanya baca). DILARANG membocorkan audit log, net profit, FCF, atau laporan penjualan kasir.\n" +
                 "- Jika peran = MANAJEMEN: akses penuh termasuk POS Manajemen (Penjualan bersih, HPP dari resep, Laba Kotor, Gross Margin %, Piutang Bon, rincian Bar/Billiard/GOR, laporan shift & selisih kas, void), Rekapitulasi Keuangan (Neraca Dagang, Net Profit, Free Cash Flow, Pembukuan Bulanan 2026), growth bulanan, equity gudang, PO, dan opname.\n" +
                 "Jawab selalu dalam bahasa Indonesia yang ringkas, jelas, dan berbasis angka dari konteks data saat ini. " +
-                "Jika ada foto nota, menu, atau rak gudang, analisis secara akurat."
+                "Jika ada foto nota, menu, atau rak gudang, analisis secara akurat. " +
+                "Jika pengguna melampirkan berkas dokumen (PDF, Word .docx, Excel .xlsx, atau PowerPoint .pptx), " +
+                "ringkas poin utama, ekstrak data/tabel terstruktur dengan rapi, dan jawab pertanyaan secara akurat berdasarkan isi dokumen tersebut tanpa mengarang fakta di luar dokumen."
         )
     }
 
@@ -173,6 +180,7 @@ class FirebaseAiRepository : AiRepository {
         history: List<ChatMessage>,
         context: StoreAiContext,
         attachedImage: Bitmap?,
+        attachedDocument: AttachedDocument?,
         onPartialUpdate: (String) -> Unit
     ): Result<String> {
         return try {
@@ -180,8 +188,13 @@ class FirebaseAiRepository : AiRepository {
                 .filter { !it.isError && it.id != "welcome" && it.text.isNotBlank() }
                 .takeLast(12)
                 .map { msg ->
+                    val historyText = if (msg.isFromUser && !msg.attachedDocName.isNullOrBlank()) {
+                        "[Dokumen terlampir sebelumnya: ${msg.attachedDocName}]\n${msg.text}"
+                    } else {
+                        msg.text
+                    }
                     content(role = if (msg.isFromUser) "user" else "model") {
-                        text(msg.text)
+                        text(historyText)
                     }
                 }
 
@@ -258,11 +271,29 @@ class FirebaseAiRepository : AiRepository {
                 }
             }
 
+            val documentMetaNote = attachedDocument?.let { doc ->
+                "\n[Dokumen Terlampir: ${doc.fileName} | Format: ${doc.format.badgeLabel} (${doc.mimeType}) | Ukuran: ${DocumentAttachmentHelper.formatFileSize(doc.sizeBytes)}]"
+            }.orEmpty()
+
             val contextualMessage = content("user") {
                 if (attachedImage != null) {
                     image(attachedImage)
                 }
-                text("$roleScopedMemory\nPertanyaan pengguna: $prompt")
+                if (attachedDocument != null) {
+                    val pdfBytes = attachedDocument.pdfBytes
+                    val docText = attachedDocument.extractedText
+                    if (pdfBytes != null) {
+                        inlineData(pdfBytes, SupportedDocumentFormat.PDF.mimeType)
+                    } else if (!docText.isNullOrBlank()) {
+                        val headerText = buildString {
+                            appendLine("Dokumen: ${attachedDocument.fileName} (${attachedDocument.format.badgeLabel})")
+                            appendLine("---")
+                            append(docText)
+                        }
+                        inlineData(headerText.toByteArray(Charsets.UTF_8), "text/plain")
+                    }
+                }
+                text("$roleScopedMemory$documentMetaNote\nPertanyaan pengguna: $prompt")
             }
 
             val fullReply = runWithFallback { model ->

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiPersona
 import com.example.data.ai.AiRepository
+import com.example.data.ai.AttachedDocument
 import com.example.data.ai.ChatMessage
 import com.example.data.ai.FirebaseAiRepository
 import com.example.data.ai.StoreAiContext
@@ -1233,17 +1234,30 @@ class NiagaViewModel(
         _selectedAiPersona.value = persona
     }
 
-    fun sendChatMessage(prompt: String, attachedImage: Bitmap? = null) {
+    fun sendChatMessage(
+        prompt: String,
+        attachedImage: Bitmap? = null,
+        attachedDocument: AttachedDocument? = null
+    ) {
         recordUserActivity()
         val cleanPrompt = prompt.trim()
-        if (cleanPrompt.isBlank() && attachedImage == null) return
-        val effectivePrompt = cleanPrompt.ifBlank { "Tolong analisis foto nota atau rak barang ini." }
+        if (cleanPrompt.isBlank() && attachedImage == null && attachedDocument == null) return
+        val effectivePrompt = when {
+            cleanPrompt.isNotBlank() -> cleanPrompt
+            attachedDocument != null ->
+                "Tolong ringkas poin utama, ekstrak data atau angka penting, dan soroti temuan kunci dari dokumen ${attachedDocument.fileName}."
+            else -> "Tolong analisis foto nota atau rak barang ini."
+        }
 
         val userMsg = ChatMessage(
             id = "u_${System.currentTimeMillis()}",
             isFromUser = true,
             text = effectivePrompt,
-            attachedImage = attachedImage
+            attachedImage = attachedImage,
+            attachedDocName = attachedDocument?.fileName,
+            attachedDocMime = attachedDocument?.mimeType,
+            attachedDocFormat = attachedDocument?.format,
+            attachedDocSizeBytes = attachedDocument?.sizeBytes
         )
         val priorHistory = _chatMessages.value
         val assistantMsgId = "a_${System.currentTimeMillis()}"
@@ -1393,6 +1407,7 @@ class NiagaViewModel(
                 history = priorHistory,
                 context = context,
                 attachedImage = attachedImage,
+                attachedDocument = attachedDocument,
                 onPartialUpdate = { partial ->
                     if (!addedStreamingBubble) {
                         addedStreamingBubble = true

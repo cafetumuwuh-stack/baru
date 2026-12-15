@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.ai.DocumentAttachmentHelper
+import com.example.data.ai.SupportedDocumentFormat
 import com.example.data.backup.BackupJsonEngine
 import com.example.data.excel.ExcelWorkbookEngine
 import com.example.data.excel.FinancialExcelEngine
@@ -26,7 +28,9 @@ import com.example.data.model.ShiftSessionEntity
 import com.example.data.model.StorePosSettingsEntity
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -678,5 +682,133 @@ class ExampleUnitTest {
         )
         assertTrue(newAvgCost > 17.9 && newAvgCost < 18.1)
     }
+
+    @Test
+    fun documentAttachmentHelper_extractsDocxXlsxPptx_andResolvesFormats() {
+        assertEquals(
+            SupportedDocumentFormat.PDF,
+            SupportedDocumentFormat.resolve("application/pdf", "file.bin")
+        )
+        assertEquals(
+            SupportedDocumentFormat.DOCX,
+            SupportedDocumentFormat.resolve("application/octet-stream", "Laporan_Shift.DOCX")
+        )
+        assertEquals(
+            SupportedDocumentFormat.XLSX,
+            SupportedDocumentFormat.resolve(null, "stok_opname.xlsx")
+        )
+        assertEquals(
+            SupportedDocumentFormat.PPTX,
+            SupportedDocumentFormat.resolve(null, "deck.pptx")
+        )
+
+        // Synthetic .docx with paragraph + table
+        val docxBytes = buildZipBytes(
+            "word/document.xml" to """
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body>
+                    <w:p><w:r><w:t>Ringkasan Penjualan Mingguan</w:t></w:r></w:p>
+                    <w:tbl>
+                      <w:tr>
+                        <w:tc><w:p><w:r><w:t>Unit</w:t></w:r></w:p></w:tc>
+                        <w:tc><w:p><w:r><w:t>Omzet</w:t></w:r></w:p></w:tc>
+                      </w:tr>
+                      <w:tr>
+                        <w:tc><w:p><w:r><w:t>Bar</w:t></w:r></w:p></w:tc>
+                        <w:tc><w:p><w:r><w:t>Rp 4.500.000</w:t></w:r></w:p></w:tc>
+                      </w:tr>
+                    </w:tbl>
+                  </w:body>
+                </w:document>
+            """.trimIndent()
+        )
+        val docxText = DocumentAttachmentHelper.extractOfficeDocumentText(
+            ByteArrayInputStream(docxBytes),
+            SupportedDocumentFormat.DOCX,
+            "ringkasan.docx"
+        )
+        assertTrue(docxText.contains("Ringkasan Penjualan Mingguan"))
+        assertTrue(docxText.contains("| Unit | Omzet |"))
+        assertTrue(docxText.contains("| Bar | Rp 4.500.000 |"))
+
+        // Generated .xlsx via ExcelWorkbookEngine
+        val xlsxOut = ByteArrayOutputStream()
+        ExcelWorkbookEngine.writeFullXlsxWorkbook(
+            outputStream = xlsxOut,
+            products = listOf(
+                ProductEntity(
+                    id = "p_doc",
+                    sku = "BAR-099",
+                    name = "Sirup Hazelnut",
+                    category = "Sirup",
+                    unit = "Botol",
+                    sellPrice = 95_000L,
+                    costPrice = 65_000L,
+                    stock = 8,
+                    minStock = 3,
+                    warehouseRack = "A-02",
+                    revenueCenter = "Bar"
+                )
+            ),
+            sales = emptyList(),
+            monthlyGrowth = emptyList(),
+            procurements = emptyList()
+        )
+        val xlsxText = DocumentAttachmentHelper.extractOfficeDocumentText(
+            ByteArrayInputStream(xlsxOut.toByteArray()),
+            SupportedDocumentFormat.XLSX,
+            "laporan.xlsx"
+        )
+        assertTrue(xlsxText.contains("### Sheet:"))
+        assertTrue(xlsxText.contains("BAR-099"))
+        assertTrue(xlsxText.contains("Sirup Hazelnut"))
+
+        // Synthetic .pptx with two slides + speaker notes
+        val pptxBytes = buildZipBytes(
+            "ppt/slides/slide2.xml" to """
+                <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                  <p:cSld><p:spTree><p:sp><p:txBody>
+                    <a:p><a:r><a:t>Target Margin Bar 68%</a:t></a:r></a:p>
+                  </p:txBody></p:sp></p:spTree></p:cSld>
+                </p:sld>
+            """.trimIndent(),
+            "ppt/slides/slide1.xml" to """
+                <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                  <p:cSld><p:spTree><p:sp><p:txBody>
+                    <a:p><a:r><a:t>Evaluasi Operasional Tumuwuh</a:t></a:r></a:p>
+                  </p:txBody></p:sp></p:spTree></p:cSld>
+                </p:sld>
+            """.trimIndent(),
+            "ppt/notesSlides/notesSlide1.xml" to """
+                <p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                  <p:cSld><p:spTree><p:sp><p:txBody>
+                    <a:p><a:r><a:t>Fokus efisiensi bahan susu</a:t></a:r></a:p>
+                  </p:txBody></p:sp></p:spTree></p:cSld>
+                </p:notes>
+            """.trimIndent()
+        )
+        val pptxText = DocumentAttachmentHelper.extractOfficeDocumentText(
+            ByteArrayInputStream(pptxBytes),
+            SupportedDocumentFormat.PPTX,
+            "presentasi.pptx"
+        )
+        assertTrue(pptxText.indexOf("### Slide 1") < pptxText.indexOf("### Slide 2"))
+        assertTrue(pptxText.contains("Evaluasi Operasional Tumuwuh"))
+        assertTrue(pptxText.contains("Fokus efisiensi bahan susu"))
+        assertTrue(pptxText.contains("Target Margin Bar 68%"))
+    }
+
+    private fun buildZipBytes(vararg entries: Pair<String, String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            entries.forEach { (path, content) ->
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
 }
+
 

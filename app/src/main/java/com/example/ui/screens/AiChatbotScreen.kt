@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -59,9 +60,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.AiPersona
+import com.example.data.ai.AttachedDocument
 import com.example.data.ai.ChatMessage
+import com.example.data.ai.DocumentAttachmentHelper
+import com.example.data.ai.SupportedDocumentFormat
 import com.example.data.model.UserRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -76,19 +81,32 @@ fun AiChatbotScreen(
     isThinking: Boolean,
     isFirebaseConnected: Boolean,
     onSelectPersona: (AiPersona) -> Unit,
-    onSendMessage: (String, Bitmap?) -> Unit,
+    onSendMessage: (String, Bitmap?, AttachedDocument?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
     var pendingBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingDocument by remember { mutableStateOf<AttachedDocument?>(null) }
+    var selectedDocumentUri by remember { mutableStateOf<Uri?>(null) }
+    var isLoadingDocument by remember { mutableStateOf(false) }
+    var documentLoadError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         selectedImageUri = uri
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            documentLoadError = null
+            selectedDocumentUri = uri
+        }
     }
 
     LaunchedEffect(selectedImageUri) {
@@ -120,32 +138,62 @@ fun AiChatbotScreen(
         }
     }
 
+    LaunchedEffect(selectedDocumentUri) {
+        val uri = selectedDocumentUri
+        if (uri != null) {
+            isLoadingDocument = true
+            documentLoadError = null
+            val result = DocumentAttachmentHelper.loadDocumentFromUri(context, uri)
+            isLoadingDocument = false
+            result.fold(
+                onSuccess = { doc ->
+                    pendingDocument = doc
+                    documentLoadError = null
+                },
+                onFailure = { err ->
+                    pendingDocument = null
+                    documentLoadError = err.localizedMessage ?: "Gagal membaca berkas dokumen."
+                    selectedDocumentUri = null
+                }
+            )
+        }
+    }
+
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
         }
     }
 
-    val quickPrompts = remember(activeRole) {
-        when (activeRole) {
-            UserRole.MANAJEMEN -> listOf(
-                "Penjualan hari ini & per pusat pendapatan?",
-                "Stok apa yang menipis & estimasi cup?",
-                "Ringkas omzet per shift dan metode bayar",
-                "Growth bulanan & PO yang menunggu approval"
+    val quickPrompts = remember(activeRole, pendingDocument != null) {
+        if (pendingDocument != null) {
+            listOf(
+                "Ringkas poin utama dokumen ini",
+                "Ekstrak tabel & angka penting dari file",
+                "Soroti risiko, selisih, atau anomali",
+                "Buat daftar tindak lanjut operasional"
             )
-            UserRole.PERGUDANGAN -> listOf(
-                "Stok apa yang menipis sekarang?",
-                "Cek estimasi cup & nilai equity gudang",
-                "Daftar PO menunggu approval & pengiriman",
-                "Ringkas hasil stock opname terakhir"
-            )
-            UserRole.KARYAWAN -> listOf(
-                "Penjualan saya hari ini berapa?",
-                "Stok menu apa yang menipis di Bar?",
-                "Cek estimasi cup yang bisa dijual",
-                "Panduan input transaksi GOR & Billiard"
-            )
+        } else {
+            when (activeRole) {
+                UserRole.MANAJEMEN -> listOf(
+                    "Penjualan hari ini & per pusat pendapatan?",
+                    "Stok apa yang menipis & estimasi cup?",
+                    "Ringkas omzet per shift dan metode bayar",
+                    "Growth bulanan & PO yang menunggu approval"
+                )
+                UserRole.PERGUDANGAN -> listOf(
+                    "Stok apa yang menipis sekarang?",
+                    "Cek estimasi cup & nilai equity gudang",
+                    "Daftar PO menunggu approval & pengiriman",
+                    "Ringkas hasil stock opname terakhir"
+                )
+                UserRole.KARYAWAN -> listOf(
+                    "Penjualan saya hari ini berapa?",
+                    "Stok menu apa yang menipis di Bar?",
+                    "Cek estimasi cup yang bisa dijual",
+                    "Panduan input transaksi GOR & Billiard"
+                )
+            }
         }
     }
 
@@ -172,7 +220,7 @@ fun AiChatbotScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (isOnline) {
-                            "Gemini AI • Akses ${activeRole.label} • Memori Room & Cloud aktif"
+                            "Gemini AI • Akses ${activeRole.label} • Mendukung PDF, Word, Excel & PPT"
                         } else {
                             "Offline ($pendingSyncCount antre) • Gemini butuh koneksi untuk merespons"
                         },
@@ -253,6 +301,50 @@ fun AiChatbotScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
+                            msg.attachedDocName?.let { docName ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (msg.isFromUser) {
+                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Description,
+                                            contentDescription = "Lampiran dokumen",
+                                            tint = contentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = docName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = contentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val formatLabel = msg.attachedDocFormat?.badgeLabel ?: "DOKUMEN"
+                                            val sizeLabel = msg.attachedDocSizeBytes?.let {
+                                                " • ${DocumentAttachmentHelper.formatFileSize(it)}"
+                                            }.orEmpty()
+                                            Text(
+                                                text = "$formatLabel$sizeLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = contentColor.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
                             Text(
                                 text = msg.text,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -281,7 +373,7 @@ fun AiChatbotScreen(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Gemini sedang membaca memori Tumuwuh...",
+                            text = "Gemini sedang menganalisis data & dokumen...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -290,16 +382,132 @@ fun AiChatbotScreen(
             }
         }
 
-        // Quick Prompt Chips tailored to user's role
+        // Quick Prompt Chips tailored to user's role or pending document
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(quickPrompts) { prompt ->
                 AssistChip(
-                    onClick = { onSendMessage(prompt, null) },
+                    onClick = {
+                        val docToSend = pendingDocument
+                        val imgToSend = pendingBitmap
+                        onSendMessage(prompt, imgToSend, docToSend)
+                        pendingBitmap = null
+                        selectedImageUri = null
+                        pendingDocument = null
+                        selectedDocumentUri = null
+                    },
                     label = { Text(prompt) }
                 )
+            }
+        }
+
+        if (isLoadingDocument) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Membaca & mengekstrak isi dokumen...",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
+        documentLoadError?.let { errorText ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                ) {
+                    Text(
+                        text = errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { documentLoadError = null },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Tutup pesan galat dokumen",
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        pendingDocument?.let { doc ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = "Dokumen terlampir",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = doc.fileName,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${doc.format.badgeLabel} • ${DocumentAttachmentHelper.formatFileSize(doc.sizeBytes)} • Siap dianalisis",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            pendingDocument = null
+                            selectedDocumentUri = null
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("ai_remove_doc_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Hapus lampiran dokumen",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
             }
         }
 
@@ -331,7 +539,8 @@ fun AiChatbotScreen(
                         onClick = {
                             pendingBitmap = null
                             selectedImageUri = null
-                        }
+                        },
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Hapus lampiran")
                     }
@@ -347,7 +556,7 @@ fun AiChatbotScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -366,10 +575,30 @@ fun AiChatbotScreen(
                     )
                 }
 
+                IconButton(
+                    onClick = {
+                        documentPickerLauncher.launch(SupportedDocumentFormat.supportedMimeTypes)
+                    },
+                    enabled = !isLoadingDocument && !isThinking,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ai_attach_doc_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = "Unggah dokumen PDF, Word, Excel, atau PowerPoint",
+                        tint = if (pendingDocument != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("Tanya penjualan, stok, cup, opname...") },
+                    placeholder = { Text("Tanya stok, omzet, atau analisis file...") },
                     maxLines = 3,
                     modifier = Modifier
                         .weight(1f)
@@ -380,12 +609,16 @@ fun AiChatbotScreen(
 
                 IconButton(
                     onClick = {
-                        onSendMessage(inputText, pendingBitmap)
+                        onSendMessage(inputText, pendingBitmap, pendingDocument)
                         inputText = ""
                         pendingBitmap = null
                         selectedImageUri = null
+                        pendingDocument = null
+                        selectedDocumentUri = null
                     },
-                    enabled = !isThinking && (inputText.isNotBlank() || pendingBitmap != null),
+                    enabled = !isThinking && !isLoadingDocument && (
+                        inputText.isNotBlank() || pendingBitmap != null || pendingDocument != null
+                    ),
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("ai_send_button")
